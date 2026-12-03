@@ -5525,6 +5525,7 @@
     "OpenAIMax": "OpenAIMax",
     "Opened subscription plan {{plan}} with a redemption code, code ID {{id}}": "已通过兑换码开通订阅套餐 {{plan}}，兑换码 ID {{id}}",
     "Opening checkout…": "正在打开收银台…",
+    "If nothing opened, allow your browser to open YesChoy, or download the desktop app below.": "没打开的话，在浏览器弹出的提示里点「打开」；还没装桌面助手就点下面下载。",
     "Opening the desktop app…": "正在打开桌面助手…",
     "OpenRouter": "OpenRouter",
     "opens in an external client. Trigger it from the sidebar or API key actions to launch the configured application.": "在外部客户端中打开。从侧边栏或 API 密钥操作中触发，以启动配置的应用。",

@@ -5525,6 +5525,7 @@
     "OpenAIMax": "OpenAIMax",
     "Opened subscription plan {{plan}} with a redemption code, code ID {{id}}": "Abonnement {{plan}} activé avec un code d'échange (ID du code : {{id}})",
     "Opening checkout…": "Ouverture de la caisse…",
+    "If nothing opened, allow your browser to open YesChoy, or download the desktop app below.": "If nothing opened, allow your browser to open YesChoy, or download the desktop app below.",
     "Opening the desktop app…": "Opening the desktop app…",
     "OpenRouter": "OpenRouter",
     "opens in an external client. Trigger it from the sidebar or API key actions to launch the configured application.": "s'ouvre dans un client externe. Déclenchez-le depuis la barre latérale ou les actions de clé API pour lancer l'application configurée.",

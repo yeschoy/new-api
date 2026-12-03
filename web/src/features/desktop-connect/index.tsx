@@ -140,8 +140,15 @@ export function DesktopConnectPage({
       setPhase('opening')
       setStatusMessage(t('Opening the desktop app…'))
 
+      // 浏览器可能正弹着“要打开 YesChoy 吗”，这时跳走会把授权打断；只提示，不跳下载页。
       const fallbackTimer = window.setTimeout(() => {
-        window.location.assign(DEFAULT_DESKTOP_DOWNLOAD_URL)
+        window.removeEventListener('blur', onBlur)
+        setPhase('ready')
+        setStatusMessage(
+          t(
+            'If nothing opened, allow your browser to open YesChoy, or download the desktop app below.'
+          )
+        )
       }, 2000)
       const onBlur = () => {
         window.clearTimeout(fallbackTimer)

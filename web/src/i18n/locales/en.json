@@ -5525,6 +5525,7 @@
     "OpenAIMax": "OpenAIMax",
     "Opened subscription plan {{plan}} with a redemption code, code ID {{id}}": "Opened subscription plan {{plan}} with a redemption code, code ID {{id}}",
     "Opening checkout…": "Opening checkout…",
+    "If nothing opened, allow your browser to open YesChoy, or download the desktop app below.": "If nothing opened, allow your browser to open YesChoy, or download the desktop app below.",
     "Opening the desktop app…": "Opening the desktop app…",
     "OpenRouter": "OpenRouter",
     "opens in an external client. Trigger it from the sidebar or API key actions to launch the configured application.": "opens in an external client. Trigger it from the sidebar or API key actions to launch the configured application.",

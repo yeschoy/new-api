@@ -5525,6 +5525,7 @@
     "OpenAIMax": "OpenAIMax",
     "Opened subscription plan {{plan}} with a redemption code, code ID {{id}}": "引き換えコードでサブスクリプションプラン {{plan}} を有効化（コード ID: {{id}}）",
     "Opening checkout…": "決済画面を開いています…",
+    "If nothing opened, allow your browser to open YesChoy, or download the desktop app below.": "If nothing opened, allow your browser to open YesChoy, or download the desktop app below.",
     "Opening the desktop app…": "Opening the desktop app…",
     "OpenRouter": "OpenRouter",
     "opens in an external client. Trigger it from the sidebar or API key actions to launch the configured application.": "外部クライアントで開きます。サイドバーまたはAPIキーアクションからトリガーして、設定されたアプリケーションを起動します。",
