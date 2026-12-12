@@ -470,6 +470,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		// built its request without propagating the incoming context.
 		req = req.WithContext(c.Request.Context())
 		req.GetBody = nil
+		// IQ always consumes SSE, even when channel header overrides prefer JSON.
+		req.Header.Set("Accept", "text/event-stream")
 		req.Header.Del("Idempotency-Key")
 		req.Header.Del("X-Idempotency-Key")
 	}
@@ -497,6 +499,11 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
 	resp, err := relayClient.Do(req)
 	if err != nil {
+		// IQ's controller emits allowlisted diagnostics. Preserve the typed cause
+		// internally for timeout classification, but never log its raw URL here.
+		if c.GetBool("iq_test") {
+			return nil, err
+		}
 		logger.LogError(c, common2.LogText("do request failed: %s", err.Error()))
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
 	}

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,6 +78,102 @@ func iqContext(user *model.User, path, id string) (*gin.Context, *httptest.Respo
 	c.Params = gin.Params{{Key: "id", Value: id}}
 	return c, w
 }
+func TestIQHistoryRetentionConfigDeletesOldArtifacts(t *testing.T) {
+	root, _ := setupIQController(t)
+	cfg, err := model.GetIQGroupConfig("public")
+	require.NoError(t, err)
+	cfg, err = model.SaveIQConfig(*cfg, root.Id, time.Now())
+	require.NoError(t, err)
+	for i := 1; i <= 3; i++ {
+		r := model.IQResult{ID: fmt.Sprintf("retained-%d", i), TaskID: fmt.Sprintf("history-%d", i), Group: "public", Model: "m", RunSeq: int64(i), Status: "success", ArtifactKind: "svg", Artifact: "<svg>body</svg>"}
+		require.NoError(t, model.DB.Create(&r).Error)
+	}
+	c, w := iqContext(root, "/api/iq-tests/results", "")
+	GetIQResults(c)
+	require.Equal(t, 200, w.Code)
+	var count int64
+	require.NoError(t, model.DB.Model(&model.IQResult{}).Count(&count).Error)
+	require.EqualValues(t, 3, count, "viewer reads never trigger destructive cleanup")
+	cfg.HistoryLimit = 2
+	body, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	c, w = iqContext(root, "/api/iq-tests/config", "")
+	c.Request = httptest.NewRequest(http.MethodPut, "/api/iq-tests/config", strings.NewReader(string(body)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	PutIQConfig(c)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.EqualValues(t, 2, gjson.Get(w.Body.String(), "data.history_limit").Int())
+	c, w = iqContext(root, "/api/iq-tests/results/retained-1", "retained-1")
+	GetIQArtifact(c)
+	require.Equal(t, 404, w.Code)
+	c, w = iqContext(root, "/api/iq-tests/results/retained-3", "retained-3")
+	GetIQArtifact(c)
+	require.Equal(t, 200, w.Code)
+	require.NoError(t, model.DB.Model(&model.IQResult{}).Count(&count).Error)
+	require.EqualValues(t, 2, count)
+	cfg.Version++
+	body, err = json.Marshal(cfg)
+	require.NoError(t, err)
+	var legacy map[string]any
+	require.NoError(t, json.Unmarshal(body, &legacy))
+	delete(legacy, "history_limit")
+	body, err = json.Marshal(legacy)
+	require.NoError(t, err)
+	c, w = iqContext(root, "/api/iq-tests/config", "")
+	c.Request = httptest.NewRequest(http.MethodPut, "/api/iq-tests/config", strings.NewReader(string(body)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	PutIQConfig(c)
+	require.Equal(t, 200, w.Code)
+	require.EqualValues(t, 2, gjson.Get(w.Body.String(), "data.history_limit").Int(), "an older editor cannot reset a custom budget")
+	for _, invalid := range []int{0, -1, 1001} {
+		cfg.HistoryLimit = invalid
+		body, err = json.Marshal(cfg)
+		require.NoError(t, err)
+		c, w = iqContext(root, "/api/iq-tests/config", "")
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/iq-tests/config", strings.NewReader(string(body)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		PutIQConfig(c)
+		require.Equal(t, 400, w.Code)
+	}
+}
+
+func TestIQGroupOrderAPIAndVisibleResults(t *testing.T) {
+	root, viewer := setupIQController(t)
+	for _, group := range []string{"public", "private"} {
+		cfg, err := model.GetIQGroupConfig(group)
+		require.NoError(t, err)
+		_, err = model.SaveIQConfig(*cfg, root.Id, time.Now())
+		require.NoError(t, err)
+	}
+	put := func(body string) *httptest.ResponseRecorder {
+		c, w := iqContext(root, "/api/iq-tests/group-order", "")
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/iq-tests/group-order", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		PutIQGroupOrder(c)
+		return w
+	}
+	require.Equal(t, 400, put(`{`).Code)
+	require.Equal(t, 400, put(`{"groups":["public","public"],"previous":["public","private"]}`).Code)
+	require.Equal(t, 409, put(`{"groups":["public"],"previous":["public"]}`).Code)
+	require.Equal(t, 200, put(`{"groups":["private","public"],"previous":["public","private"]}`).Code)
+	require.Equal(t, 409, put(`{"groups":["public","private"],"previous":["public","private"]}`).Code)
+	c, w := iqContext(root, "/api/iq-tests/config?list=true", "")
+	GetIQConfig(c)
+	require.Equal(t, "private", gjson.Get(w.Body.String(), "data.tasks.0.group").String())
+	for i, group := range []string{"public", "private", "public"} {
+		r := model.IQResult{ID: fmt.Sprintf("order-result-%d", i), TaskID: fmt.Sprintf("order-run-%d", i), RunSeq: int64(i + 1), Group: group, Model: "m", Status: "success"}
+		require.NoError(t, model.DB.Create(&r).Error)
+	}
+	c, w = iqContext(root, "/api/iq-tests/results", "")
+	GetIQResults(c)
+	require.Equal(t, `["private","public"]`, gjson.Get(w.Body.String(), "data.group_order").Raw)
+	require.Equal(t, "order-run-2", gjson.Get(w.Body.String(), "data.groups.0.task_id").String(), "history must still be chronological")
+	c, w = iqContext(viewer, "/api/iq-tests/results", "")
+	GetIQResults(c)
+	require.Equal(t, `["public"]`, gjson.Get(w.Body.String(), "data.group_order").Raw, "ordering must not leak hidden group names")
+	require.NotContains(t, w.Body.String(), "private")
+}
+
 func TestIQGalleryIncludesQuietPlansBeyondHistoryPage(t *testing.T) {
 	root, _ := setupIQController(t)
 	for _, group := range []string{"public", "private"} {
@@ -154,7 +251,7 @@ func TestIQSingleRoutingAttemptFundingAndGalleryAccess(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		body, _ := io.ReadAll(r.Body)
-		if gjson.GetBytes(body, "messages.0.content").String() != prompt || gjson.GetBytes(body, "max_tokens").Int() != model.IQOutputTokens || gjson.GetBytes(body, "reasoning_effort").String() != "high" {
+		if gjson.GetBytes(body, "messages.0.content").String() != prompt || gjson.GetBytes(body, "max_tokens").Int() != model.IQOutputTokens || gjson.GetBytes(body, "reasoning_effort").String() != "high" || !gjson.GetBytes(body, "stream").Bool() {
 			wrong.Store(true)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -163,7 +260,8 @@ func TestIQSingleRoutingAttemptFundingAndGalleryAccess(t *testing.T) {
 			fmt.Fprint(w, `{"error":{"message":"secret-provider-key"}}`)
 			return
 		}
-		fmt.Fprint(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"<html><body><canvas></canvas><script>const x = 1;</script><svg></svg></body></html>"}}],"usage":{"prompt_tokens":10,"completion_tokens":20}}`)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<html><body><canvas></canvas><script>const x = 1;</script><svg></svg></body></html>\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20}}\n\ndata: [DONE]\n\n")
 	}))
 	defer server.Close()
 	for i := 0; i < 3; i++ {
@@ -211,10 +309,15 @@ func TestIQSingleRoutingAttemptFundingAndGalleryAccess(t *testing.T) {
 	failed, err := model.GetIQResult(privateID)
 	require.NoError(t, err)
 	require.Equal(t, "error", failed.Status)
+	require.Equal(t, "upstream_http_500", failed.ErrorCode)
+	require.Equal(t, "Upstream rejected IQ request (HTTP 500)", failed.ErrorMessage)
 	require.NotContains(t, failed.ErrorMessage, "secret")
 	var log model.Log
 	require.NoError(t, model.DB.Where("token_name = ?", "IQ test").First(&log).Error)
 	require.Equal(t, "public", log.Group, "selected group must precede relay-info generation")
+	require.True(t, log.IsStream)
+	require.Equal(t, 10, log.PromptTokens)
+	require.Equal(t, 20, log.CompletionTokens)
 	c, w := iqContext(viewer, "/api/iq-tests/results", "")
 	GetIQResults(c)
 	require.Equal(t, 200, w.Code)
@@ -324,18 +427,21 @@ func TestIQPairTimeoutResult(t *testing.T) {
 func TestIQNativeRequestsAndOutputBounds(t *testing.T) {
 	protected, err := restoreIQInput([]byte(`{"messages":[{"role":"user","content":"overridden"}],"tools":[{}],"n":4}`), []byte(`{"messages":[{"role":"user","content":"exact"}]}`))
 	require.NoError(t, err)
-	protected, err = boundIQRequest(protected, string(constant.EndpointTypeOpenAI))
+	protected, err = boundIQRequest(protected)
 	require.NoError(t, err)
 	require.Equal(t, "exact", gjson.GetBytes(protected, "messages.0.content").String())
 	require.False(t, gjson.GetBytes(protected, "tools").Exists())
 	require.False(t, gjson.GetBytes(protected, "n").Exists())
 
 	for _, endpoint := range []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse, constant.EndpointTypeAnthropic, constant.EndpointTypeGemini} {
-		request := buildIQRequest("model", string(endpoint), "exact", false)
+		request := buildIQRequest("model", string(endpoint), "exact")
 		body, err := common.Marshal(request)
 		require.NoError(t, err)
 		require.Contains(t, string(body), "exact")
-		bounded, err := boundIQRequest(body, string(endpoint))
+		if endpoint != constant.EndpointTypeGemini {
+			require.True(t, gjson.GetBytes(body, "stream").Bool(), "every IQ request must stream")
+		}
+		bounded, err := boundIQRequest(body)
 		require.NoError(t, err)
 		require.Contains(t, string(bounded), "16384")
 	}
@@ -366,22 +472,20 @@ func TestIQReasoningEffortWireRequests(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, _ := setupIQController(t)
-			bodies := make(chan []byte, 1)
+			type wireRequest struct {
+				body                []byte
+				path, query, accept string
+			}
+			requests := make(chan wireRequest, 1)
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				body, _ := io.ReadAll(r.Body)
 				select {
-				case bodies <- body:
+				case requests <- wireRequest{body, r.URL.Path, r.URL.Query().Get("alt"), r.Header.Get("Accept")}:
 				default:
 				}
-				if tc.channelType == constant.ChannelTypeCodex {
-					w.Header().Set("Content-Type", "text/event-stream")
-					fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<svg></svg>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"<svg></svg>\"}]}]}}\n\n")
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprint(w, `{"choices":[{"message":{"content":"<svg></svg>"}}]}`)
+				writeIQTestStream(w, r.URL.Path)
 			}))
 			defer server.Close()
 			mapping, err := common.Marshal(map[string]string{"gpt-4o": tc.upstream})
@@ -398,7 +502,9 @@ func TestIQReasoningEffortWireRequests(t *testing.T) {
 					override = `{"reasoning_effort":"low","reasoning":{"effort":"low"}}`
 				}
 			}
-			ch := &model.Channel{Type: tc.channelType, Status: common.ChannelStatusEnabled, Key: "mock", BaseURL: &server.URL, Models: "gpt-4o", Group: "public", ModelMapping: &mappingJSON, ParamOverride: &override}
+			override = strings.TrimSuffix(override, "}") + `,"stream":false}`
+			headerOverride := `{"Accept":"application/json"}`
+			ch := &model.Channel{Type: tc.channelType, Status: common.ChannelStatusEnabled, Key: "mock", BaseURL: &server.URL, Models: "gpt-4o", Group: "public", ModelMapping: &mappingJSON, ParamOverride: &override, HeaderOverride: &headerOverride}
 			if tc.channelType == constant.ChannelTypeCodex {
 				ch.Key = `{"access_token":"mock","account_id":"mock-account"}`
 			}
@@ -408,7 +514,17 @@ func TestIQReasoningEffortWireRequests(t *testing.T) {
 			defer cancel()
 			result := executeIQPair(ctx, root.Id, "public", "gpt-4o", "exact", tc.effort)
 			require.Equal(t, "success", result.Status, result.ErrorMessage)
-			body := <-bodies
+			wire := <-requests
+			body := wire.body
+			require.Equal(t, "text/event-stream", wire.accept, "header overrides must not disable IQ streaming")
+			if tc.channelType == constant.ChannelTypeGemini {
+				require.Contains(t, wire.path, ":streamGenerateContent")
+				require.Equal(t, "sse", wire.query)
+				require.False(t, gjson.GetBytes(body, "stream").Exists(), "Gemini streams via its URL, not a JSON field")
+			} else {
+				require.True(t, gjson.GetBytes(body, "stream").Bool(), "parameter overrides must not disable IQ streaming")
+			}
+			require.Equal(t, model.IQText("<svg></svg>"), result.Artifact, "stream deltas and final snapshots must not duplicate output")
 			require.Equal(t, tc.want, gjson.GetBytes(body, tc.path).String(), string(body))
 			require.EqualValues(t, model.IQOutputTokens, gjson.GetBytes(body, tc.tokenPath).Int())
 			if tc.channelType != constant.ChannelTypeOpenAI && tc.effort != "" {
@@ -427,6 +543,9 @@ func TestIQReasoningEffortWireRequests(t *testing.T) {
 				wantEffort = "low"
 			}
 			require.Equal(t, wantEffort, gjson.Get(log.Other, "reasoning_effort").String(), "usage metadata must match the final reasoning controls")
+			require.True(t, log.IsStream)
+			require.Equal(t, 10, log.PromptTokens)
+			require.Equal(t, 20, log.CompletionTokens)
 		})
 	}
 }

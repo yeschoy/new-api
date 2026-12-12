@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,7 +28,10 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-var errIQInvalidOutput = errors.New("invalid IQ output")
+var (
+	errIQInvalidOutput    = errors.New("invalid IQ output")
+	errIQResponseTooLarge = errors.New("IQ response exceeds 2 MiB")
+)
 
 // Only known single-HTTP-request adaptors are eligible. SDK/job/image/audio
 // adaptors must not silently acquire retry/tool/job semantics through IQ.
@@ -90,7 +94,9 @@ func iqEndpoint(channel *model.Channel, name string) string {
 	}
 	return ""
 }
-func buildIQRequest(name, endpoint, prompt string, stream bool) dto.Request {
+func buildIQRequest(name, endpoint, prompt string) dto.Request {
+	// IQ generation always streams, independently of the selected channel type.
+	stream := true
 	limit := uint(model.IQOutputTokens)
 	switch constant.EndpointType(endpoint) {
 	case constant.EndpointTypeOpenAIResponse:
@@ -160,14 +166,14 @@ func restoreIQInput(body, original []byte) ([]byte, error) {
 	return body, nil
 }
 
-func boundIQRequest(body []byte, endpoint string) ([]byte, error) {
+func boundIQRequest(body []byte) ([]byte, error) {
 	key := "max_tokens"
 	// Advanced-custom converters can change the wire protocol. Bound its actual
 	// body, not just the originally requested endpoint.
+	gemini := gjson.GetBytes(body, "contents").Exists()
 	switch {
-	case gjson.GetBytes(body, "contents").Exists():
+	case gemini:
 		key = "generationConfig.maxOutputTokens"
-		endpoint = string(constant.EndpointTypeGemini)
 	case gjson.GetBytes(body, "input").Exists():
 		key = "max_output_tokens"
 	case gjson.GetBytes(body, "messages").Exists():
@@ -178,11 +184,23 @@ func boundIQRequest(body []byte, endpoint string) ([]byte, error) {
 		return nil, errors.New("unsupported IQ wire format")
 	}
 
+	// Enforce streaming after conversion and channel overrides. Gemini selects
+	// SSE through its URL action and must not receive an OpenAI stream field.
+	var err error
+	if gemini {
+		body, err = sjson.DeleteBytes(body, "stream")
+	} else {
+		body, err = sjson.SetBytes(body, "stream", true)
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	// One candidate, no model tools or n-sampling. Channel overrides cannot expand cost.
 	for _, k := range []string{"tools", "tool_choice", "parallel_tool_calls", "n", "functions", "function_call", "audio", "modalities", "generationConfig.imageConfig", "generationConfig.speechConfig"} {
 		body, _ = sjson.DeleteBytes(body, k)
 	}
-	if endpoint == string(constant.EndpointTypeGemini) {
+	if gemini {
 		body, _ = sjson.DeleteBytes(body, "generationConfig.candidateCount")
 		body, _ = sjson.SetBytes(body, "generationConfig.responseModalities", []string{"TEXT"})
 	}
@@ -197,21 +215,28 @@ func boundIQRequest(body []byte, endpoint string) ([]byte, error) {
 	}
 	return sjson.SetBytes(body, key, model.IQOutputTokens)
 }
-func captureIQResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, userID, channelID int, price hosttypes.PriceData, started time.Time) testResult {
+func captureIQResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, userID, channelID int, price hosttypes.PriceData, started time.Time) (result testResult) {
 	defer resp.Body.Close()
-	// Never pass error bodies/headers into logs or generic provider error DTOs.
+	diagnostic := service.IQResponseDiagnostics{}
+	defer func() {
+		result.iqStage = "response"
+		result.iqHTTPStatus = resp.StatusCode
+		result.iqDiagnostics = diagnostic
+	}()
+	// Retain only the numeric status, never provider bodies/headers or error DTOs.
 	if resp.StatusCode != http.StatusOK {
 		return testResult{localErr: errors.New("upstream rejected IQ request")}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, model.IQMaxResponseBytes+1))
+	diagnostic.ResponseBytes = len(body)
 	if err != nil {
 		return testResult{localErr: err}
 	}
 	if len(body) > model.IQMaxResponseBytes {
-		return testResult{localErr: errors.New("IQ response exceeds 2 MiB")}
+		return testResult{localErr: errIQResponseTooLarge}
 	}
 	stream := strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") || info.IsStream
-	text, textErr := service.IQVisibleText(body, stream)
+	text, diagnostic, textErr := service.IQVisibleTextWithDiagnostics(body, stream)
 	if textErr != nil {
 		textErr = errors.Join(errIQInvalidOutput, textErr)
 	}
@@ -247,6 +272,43 @@ func iqResponseUsage(body []byte, stream bool) *dto.Usage {
 	return &dto.Usage{PromptTokens: int(input), CompletionTokens: int(output), TotalTokens: int(input + output)}
 }
 
+// Public diagnostics come only from this allowlist. In particular, url.Error
+// and provider errors may contain credentials, request URLs or generated text.
+func classifyIQFailure(ctx context.Context, result testResult) (status, code, message string) {
+	var timeout net.Error
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "timeout", "timeout", fmt.Sprintf("IQ request exceeded the %d-minute limit", int(iqPairTimeout/time.Minute))
+	case ctx.Err() != nil:
+		return "interrupted", "interrupted", "Execution interrupted; not retried"
+	case result.iqHTTPStatus >= 100 && result.iqHTTPStatus <= 599 && result.iqHTTPStatus != http.StatusOK:
+		return "error", fmt.Sprintf("upstream_http_%d", result.iqHTTPStatus), fmt.Sprintf("Upstream rejected IQ request (HTTP %d)", result.iqHTTPStatus)
+	case errors.Is(result.localErr, errIQInvalidOutput), errors.Is(result.localErr, errIQResponseTooLarge), errors.Is(result.localErr, io.ErrUnexpectedEOF):
+		return "invalid_artifact", "invalid_artifact", "Model output was incomplete or exceeded the size limit"
+	case errors.Is(result.localErr, context.DeadlineExceeded), errors.As(result.localErr, &timeout) && timeout.Timeout():
+		return "error", "transport_timeout", "The upstream connection timed out"
+	case result.iqStage == "request":
+		return "error", "transport_error", "The upstream request failed before a response was received"
+	case result.iqStage == "response":
+		return "error", "response_read_failed", "Unable to read the upstream response"
+	case result.iqStage == "prepare":
+		return "error", "request_setup_failed", "Unable to prepare the IQ request"
+	default:
+		return "error", "execution_failed", "IQ request failed"
+	}
+}
+
+func logIQFailure(r model.IQResult, channelID int, result testResult, started time.Time) {
+	// Hash the pair instead of logging administrator-controlled group/model text.
+	// Stream classifications come from literal-only service getters, never raw
+	// provider event types, reasons, errors, headers or text. Operator-only fields
+	// must not be copied into IQResult or viewer-facing metadata.
+	d := result.iqDiagnostics
+	common.SysError(fmt.Sprintf("IQ execution failed: pair_id=%s channel_id=%d stage=%s http_status=%d error_code=%s duration_ms=%d response_bytes=%d sse_data_events=%d invalid_data_events=%d completion_seen=%t done_seen=%t token_limit=%t stream_end=%s last_event=%s finish_reason=%s",
+		model.IQPairID(r.Group, r.Model), channelID, result.iqStage, result.iqHTTPStatus, r.ErrorCode, time.Since(started).Milliseconds(),
+		d.ResponseBytes, d.DataEvents, d.InvalidDataEvents, d.CompletionSeen, d.DoneSeen, d.TokenLimit, d.EndReason(), d.LastEvent(), d.FinishReason()))
+}
+
 type iqPairExecutor func(context.Context, int, string, string, string, string) model.IQResult
 
 func executeIQPair(ctx context.Context, userID int, group, name, prompt, reasoningEffort string) model.IQResult {
@@ -272,24 +334,11 @@ func executeIQPair(ctx context.Context, userID int, group, name, prompt, reasoni
 	if endpoint == "" {
 		return r
 	}
-	result := testChannelWithIQ(ctx, channel, userID, name, endpoint, channel.Type == constant.ChannelTypeCodex, &iqChannelTestOptions{group: group, prompt: prompt, reasoningEffort: reasoningEffort})
+	started := time.Now()
+	result := testChannelWithIQ(ctx, channel, userID, name, endpoint, true, &iqChannelTestOptions{group: group, prompt: prompt, reasoningEffort: reasoningEffort})
 	if result.localErr != nil {
-		r.Status = "error"
-		r.ErrorCode = "execution_failed"
-		r.ErrorMessage = "IQ request failed"
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			r.Status = "timeout"
-			r.ErrorCode = "timeout"
-			r.ErrorMessage = fmt.Sprintf("IQ request exceeded the %d-minute limit", int(iqPairTimeout/time.Minute))
-		} else if ctx.Err() != nil {
-			r.Status = "interrupted"
-			r.ErrorCode = "interrupted"
-			r.ErrorMessage = "Execution interrupted; not retried"
-		} else if errors.Is(result.localErr, errIQInvalidOutput) || errors.Is(result.localErr, io.ErrUnexpectedEOF) || strings.Contains(result.localErr.Error(), "exceeds 2 MiB") {
-			r.Status = "invalid_artifact"
-			r.ErrorCode = "invalid_artifact"
-			r.ErrorMessage = "Model output was incomplete or exceeded the size limit"
-		}
+		r.Status, r.ErrorCode, r.ErrorMessage = classifyIQFailure(ctx, result)
+		logIQFailure(r, channel.Id, result, started)
 		return r
 	}
 	kind, artifact, err := service.ExtractIQArtifact(result.text)
@@ -297,6 +346,8 @@ func executeIQPair(ctx context.Context, userID int, group, name, prompt, reasoni
 		r.Status = "invalid_artifact"
 		r.ErrorCode = "invalid_artifact"
 		r.ErrorMessage = "Model did not return a complete bounded HTML or SVG artifact"
+		result.iqStage = "artifact"
+		logIQFailure(r, channel.Id, result, started)
 		return r
 	}
 	r.Status = "success"
