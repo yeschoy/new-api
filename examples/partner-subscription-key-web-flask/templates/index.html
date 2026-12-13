@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>示例商户 · AI 编程套餐</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>示例商户 · AI 编程套餐</h1>
+    <span id="mode-badge" class="badge"></span>
+    <div id="user-box"></div>
+  </header>
+  <main>
+    <section id="login-section" hidden>
+      <h2>登录</h2>
+      <p class="hint">这里用用户名模拟你们系统已有的登录。接入时换成你们自己的登录态即可，平台不需要知道用户是谁。</p>
+      <form id="login-form">
+        <input id="login-user" placeholder="用户 ID，例如 user-1001" required pattern="[A-Za-z0-9_\-]{1,64}" autocomplete="username">
+        <button type="submit">登录</button>
+      </form>
+    </section>
+
+    <div id="app-section" hidden>
+      <section>
+        <h2>我的订阅</h2>
+        <div id="subscription-box" class="card">加载中…</div>
+      </section>
+      <section>
+        <h2>购买套餐</h2>
+        <label class="inline">支付方式 <select id="payment-method"></select></label>
+        <div id="plans-box" class="grid"></div>
+      </section>
+      <section>
+        <h2>购买记录</h2>
+        <div id="purchases-box"></div>
+      </section>
+    </div>
+    <div id="message" role="alert" hidden></div>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

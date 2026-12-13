@@ -1,6 +1,6 @@
 # 野菜 API · 商户接入
 
-管理员创建商户时固定一种接入方式：默认 **订阅 Key API**（`subscription_key`），新购不传用户 ID，详见[订阅 Key API](./partner-subscription-key-api.zh-CN.md)；明确选择 **托管 H5**（`hosted_h5`）后才可使用购买会话。
+管理员创建商户时固定一种接入方式：默认 **订阅 Key API**（`subscription_key`），新购不传用户 ID，详见[订阅 Key API](./partner-subscription-key-api.zh-CN.md)；明确选择 **托管 H5**（`hosted_h5`）后才可使用购买会话。订阅 Key 模式商户接入自己的 Web 系统，请看 [Web 系统接入指南](./partner-subscription-key-web-integration.zh-CN.md)。
 
 本文说明 H5 商户的后端身份、查单、Key 和额度辅助接口。不能混用两种购买入口，不能创建后切换。平台负责收银、付款确认和交付；已接受订单/已有付款的交付不因新入口策略而中断。
 

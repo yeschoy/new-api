@@ -4,6 +4,8 @@
 
 - 接入方式更新基线：`181c99e1b` 后的本次实现；文档按当前分支实际 controller/model/router 编写。
 - OpenAPI 3.0.3：[partner-subscription-key.openapi.json](./openapi/partner-subscription-key.openapi.json)，可导入 Apifox、Swagger Editor 等支持 OpenAPI 的工具。
+- **接入自己的 Web 系统，请先看 [Web 系统接入指南](./partner-subscription-key-web-integration.zh-CN.md)**，配套可运行的 [Python Flask 示例](../examples/partner-subscription-key-web-flask/README.md)。本文是接口字段的完整参考。
+- 命令行调试工具：[Python Demo](../examples/partner-subscription-key-demo-python/README.md)，默认离线 mock、不读取真实凭证，真实调用需显式 `--live`（下单另需 `--allow-write`）。
 - 示例地址：`https://platform.example`，使用前替换为实际已部署且配置正确的 HTTPS 平台域名。
 - 成功返回直接业务 JSON，**没有 `{success,data}` 包装**；错误格式见[错误码](#10-错误格式与错误码)。
 - 历史订阅 Key 基线 `58616beef` 的任务专属 Docker PostgreSQL 15.19 定向测试及独立代码审阅已通过；该证据不覆盖本次接入方式变更，本次 Go 构建/测试和 pq 运行验证仍阻塞，也不表示部署、完整应用启动、生产迁移或真实支付验收完成。

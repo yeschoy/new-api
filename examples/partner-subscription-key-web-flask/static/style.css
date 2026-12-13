@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color: #1f2933; background: #f5f7fa; }
+header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; background: #fff; border-bottom: 1px solid #e4e7eb; }
+header h1 { font-size: 18px; margin: 0; }
+#user-box { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+main { max-width: 960px; margin: 0 auto; padding: 16px 24px 48px; }
+h2 { font-size: 16px; margin: 24px 0 10px; }
+.card, .plan, .purchase { background: #fff; border: 1px solid #e4e7eb; border-radius: 8px; padding: 14px 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 10px; }
+.plan h3 { margin: 0 0 4px; font-size: 15px; }
+.price { font-size: 20px; font-weight: 600; color: #c2410c; }
+.muted, .hint { color: #616e7c; font-size: 13px; }
+.purchase { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 8px; }
+.purchase .state { font-weight: 600; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+button, .button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #2563eb; background: #2563eb; color: #fff; cursor: pointer; text-decoration: none; }
+button.secondary, .button.secondary { background: #fff; color: #2563eb; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+input, select { font: inherit; padding: 6px 10px; border: 1px solid #cbd2d9; border-radius: 6px; }
+.inline { display: inline-flex; gap: 8px; align-items: center; }
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #fef3c7; color: #92400e; }
+.kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 12px; margin: 0; }
+.kv dt { color: #616e7c; }
+.kv dd { margin: 0; word-break: break-all; }
+code { background: #f1f5f9; padding: 1px 6px; border-radius: 4px; }
+.warn { color: #b45309; }
+#message { position: fixed; right: 16px; bottom: 16px; max-width: 420px; padding: 10px 14px; border-radius: 8px; background: #1f2933; color: #fff; }
+#message.error { background: #b91c1c; }
