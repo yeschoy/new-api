@@ -25,6 +25,7 @@ import { SearchProvider } from '@/context/search-provider'
 import { useConsoleMode } from '@/hooks/use-console-mode'
 import { getCookie } from '@/lib/cookies'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AppHeader } from './app-header'
 import { AppSidebar } from './app-sidebar'
@@ -36,9 +37,13 @@ type AuthenticatedLayoutProps = {
 
 export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const defaultOpen = getCookie('sidebar_state') !== 'false'
+  const signedIn = useAuthStore((s) => !!s.auth.user)
   const mode = useConsoleMode()
   const useOperatorShell = mode === 'developer'
   const outlet = props.children ?? <AnimatedOutlet />
+
+  // Unmount pages on sign-out, otherwise their queries refetch and toast "Session expired!" / "invalid access token"
+  if (!signedIn) return null
 
   if (!useOperatorShell) {
     return <TerminalLayout>{outlet}</TerminalLayout>
@@ -61,6 +66,7 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
           <div className='flex min-h-0 w-full flex-1'>
             <AppSidebar />
             <SidebarInset
+              id='content'
               className={cn(
                 '@container/content dopa-console-page',
                 'h-[calc(100svh-var(--app-header-height,0px)-var(--reward-banner-height,0px))]',
