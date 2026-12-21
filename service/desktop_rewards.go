@@ -83,6 +83,8 @@ func DesktopRewardHTTPStatus(code string) int {
 		return 410
 	case "reward_not_claimable", "reward_identity_taken":
 		return 409
+	case "reward_ip_limit_reached":
+		return 429
 	case "reward_attestation_missing", "reward_attestation_invalid", "reward_attestation_not_configured":
 		return 400
 	case "temporarily_unavailable":
@@ -358,9 +360,24 @@ func DesktopRewardOverview(userId int, now time.Time) (*DesktopRewardOverviewVie
 	if err != nil {
 		return nil, desktopRewardError("temporarily_unavailable", err)
 	}
+	if user.Status != common.UserStatusEnabled {
+		return nil, desktopRewardError("desktop_session_required", nil)
+	}
+	minCallQuota, err := desktopRewardOptionalQuotaForCny(snapshot.FirstCallMinCostCny)
+	if err != nil {
+		return nil, desktopRewardError("temporarily_unavailable", err)
+	}
+	totalBudgetQuota, err := desktopRewardOptionalQuotaForCny(snapshot.TotalBudgetCny)
+	if err != nil {
+		return nil, desktopRewardError("temporarily_unavailable", err)
+	}
+	dailyBudgetQuota, err := desktopRewardOptionalQuotaForCny(snapshot.DailyBudgetCny)
+	if err != nil {
+		return nil, desktopRewardError("temporarily_unavailable", err)
+	}
 	identityHashes := model.DesktopRewardIdentityHashes(user, snapshot.IdentityProviders)
 	windowStart := now.Unix() - int64(snapshot.CallWindowHours)*3600
-	eligibility, err := model.LoadDesktopRewardEligibility(userId, windowStart, snapshot.CallThresholdTokens)
+	eligibility, err := model.LoadDesktopRewardEligibility(userId, windowStart, snapshot.CallThresholdTokens, minCallQuota, snapshot.RequireAttestation)
 	if err != nil {
 		return nil, desktopRewardError("temporarily_unavailable", err)
 	}
@@ -377,10 +394,11 @@ func DesktopRewardOverview(userId int, now time.Time) (*DesktopRewardOverviewVie
 		if stage.amount <= 0 {
 			continue
 		}
+		stageQuota := desktopRewardQuotaForDisplay(stage.amount)
 		stageView := DesktopRewardStageView{
 			Id:               stage.id,
 			AmountCny:        stage.amount,
-			Quota:            desktopRewardQuotaForDisplay(stage.amount),
+			Quota:            stageQuota,
 			Status:           DesktopRewardStatusClaimable,
 			ExpiresAtEpochMs: view.ExpiresAtEpochMs,
 		}
@@ -388,10 +406,17 @@ func DesktopRewardOverview(userId int, now time.Time) (*DesktopRewardOverviewVie
 		if err != nil {
 			return nil, desktopRewardError("temporarily_unavailable", err)
 		}
+		budgetExhausted := false
+		if !claimed && stageQuota > 0 && (totalBudgetQuota > 0 || dailyBudgetQuota > 0) {
+			budgetExhausted, err = model.DesktopRewardBudgetExhausted(setting.DesktopRewardCampaign, stageQuota, now.Unix(), int64(totalBudgetQuota), int64(dailyBudgetQuota))
+			if err != nil {
+				return nil, desktopRewardError("temporarily_unavailable", err)
+			}
+		}
 		switch {
 		case claimed:
 			stageView.Status = DesktopRewardStatusClaimed
-		case snapshot.CampaignEndsAt > 0 && now.Unix() >= snapshot.CampaignEndsAt:
+		case budgetExhausted || (snapshot.CampaignEndsAt > 0 && now.Unix() >= snapshot.CampaignEndsAt):
 			stageView.Status = DesktopRewardStatusExpired
 		default:
 			var reasons []string
@@ -422,6 +447,13 @@ func desktopRewardQuotaForDisplay(amountCny float64) int {
 	return quota
 }
 
+func desktopRewardOptionalQuotaForCny(amountCny float64) (int, error) {
+	if amountCny <= 0 {
+		return 0, nil
+	}
+	return model.DesktopRewardQuotaForCny(amountCny)
+}
+
 // DesktopRewardClaimView 是 POST /api/desktop/v2/rewards/:stage/claim 成功时的
 // 载荷。Quota 是入账后的新余额，客户端用它刷新显示。
 type DesktopRewardClaimView struct {
@@ -435,7 +467,7 @@ type DesktopRewardClaimView struct {
 
 // ClaimDesktopRewardForStage 校验并领取一档奖励。资格在事务外先查一遍给
 // 出可读错误，事务内的唯一索引仍是最终裁决。
-func ClaimDesktopRewardForStage(stage string, identity AuthIdentity, now time.Time) (*DesktopRewardClaimView, error) {
+func ClaimDesktopRewardForStage(stage string, identity AuthIdentity, clientIP string, now time.Time) (*DesktopRewardClaimView, error) {
 	if !setting.DesktopRewardStageExists(stage) {
 		return nil, desktopRewardError("reward_unknown", nil)
 	}
@@ -460,6 +492,9 @@ func ClaimDesktopRewardForStage(stage string, identity AuthIdentity, now time.Ti
 	if err != nil {
 		return nil, desktopRewardError("temporarily_unavailable", err)
 	}
+	if user.Status != common.UserStatusEnabled {
+		return nil, desktopRewardError("desktop_session_required", nil)
+	}
 	identityHashes := model.DesktopRewardIdentityHashes(user, snapshot.IdentityProviders)
 	if len(identityHashes) == 0 {
 		return nil, desktopRewardError("reward_identity_required", nil)
@@ -469,6 +504,16 @@ func ClaimDesktopRewardForStage(stage string, identity AuthIdentity, now time.Ti
 		common.SysError(common.LogText("desktop reward quota conversion failed for stage %s: %v", stage, err))
 		return nil, desktopRewardError("temporarily_unavailable", err)
 	}
+	totalBudgetQuota, err := desktopRewardOptionalQuotaForCny(snapshot.TotalBudgetCny)
+	if err != nil {
+		common.SysError(common.LogText("desktop reward total budget conversion failed: %v", err))
+		return nil, desktopRewardError("temporarily_unavailable", err)
+	}
+	dailyBudgetQuota, err := desktopRewardOptionalQuotaForCny(snapshot.DailyBudgetCny)
+	if err != nil {
+		common.SysError(common.LogText("desktop reward daily budget conversion failed: %v", err))
+		return nil, desktopRewardError("temporarily_unavailable", err)
+	}
 	if claimed, err := model.UserHasClaimedDesktopReward(setting.DesktopRewardCampaign, stage, identity.UserID); err != nil {
 		return nil, desktopRewardError("temporarily_unavailable", err)
 	} else if claimed {
@@ -476,7 +521,7 @@ func ClaimDesktopRewardForStage(stage string, identity AuthIdentity, now time.Ti
 	}
 	switch stage {
 	case setting.DesktopRewardStageFirstConnect:
-		hasKey, err := model.HasDesktopIssuedKey(identity.UserID)
+		hasKey, err := model.HasDesktopIssuedKey(identity.UserID, snapshot.RequireAttestation)
 		if err != nil {
 			return nil, desktopRewardError("temporarily_unavailable", err)
 		}
@@ -484,8 +529,13 @@ func ClaimDesktopRewardForStage(stage string, identity AuthIdentity, now time.Ti
 			return nil, desktopRewardError("reward_not_claimable", nil)
 		}
 	case setting.DesktopRewardStageFirstCall:
+		minCallQuota, err := desktopRewardOptionalQuotaForCny(snapshot.FirstCallMinCostCny)
+		if err != nil {
+			common.SysError(common.LogText("desktop reward first_call min cost conversion failed: %v", err))
+			return nil, desktopRewardError("temporarily_unavailable", err)
+		}
 		windowStart := now.Unix() - int64(snapshot.CallWindowHours)*3600
-		eligibility, err := model.LoadDesktopRewardEligibility(identity.UserID, windowStart, snapshot.CallThresholdTokens)
+		eligibility, err := model.LoadDesktopRewardEligibility(identity.UserID, windowStart, snapshot.CallThresholdTokens, minCallQuota, snapshot.RequireAttestation)
 		if err != nil {
 			return nil, desktopRewardError("temporarily_unavailable", err)
 		}
@@ -493,13 +543,24 @@ func ClaimDesktopRewardForStage(stage string, identity AuthIdentity, now time.Ti
 			return nil, desktopRewardError("reward_not_claimable", nil)
 		}
 	}
-	claim, newQuota, err := model.ClaimDesktopReward(setting.DesktopRewardCampaign, stage, identity.UserID, identityHashes, quota, now.Unix())
+	guard := model.DesktopRewardClaimGuard{
+		ClientIP:            clientIP,
+		TotalBudgetQuota:    int64(totalBudgetQuota),
+		DailyBudgetQuota:    int64(dailyBudgetQuota),
+		MaxClaimsPerIPDaily: snapshot.MaxClaimsPerIPDaily,
+	}
+	claim, newQuota, err := model.ClaimDesktopReward(setting.DesktopRewardCampaign, stage, identity.UserID, identityHashes, quota, now.Unix(), guard)
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrDesktopRewardAlreadyClaimed):
 			return nil, desktopRewardError("reward_not_claimable", nil)
 		case errors.Is(err, model.ErrDesktopRewardIdentityUsed):
 			return nil, desktopRewardError("reward_identity_taken", nil)
+		case errors.Is(err, model.ErrDesktopRewardBudgetExhausted):
+			common.SysError(common.LogText("desktop reward budget exhausted on stage %s for user %d", stage, identity.UserID))
+			return nil, desktopRewardError("reward_campaign_ended", nil)
+		case errors.Is(err, model.ErrDesktopRewardIPLimitReached):
+			return nil, desktopRewardError("reward_ip_limit_reached", nil)
 		case errors.Is(err, model.ErrDesktopRewardQuotaOverflow):
 			common.SysError(common.LogText("desktop reward quota overflow for user %d stage %s", identity.UserID, stage))
 			return nil, desktopRewardError("reward_not_claimable", nil)

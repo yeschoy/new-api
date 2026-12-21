@@ -50,3 +50,29 @@ func TestUpdateOptionRejectsInvalidDesktopNoticesBeforeSaving(t *testing.T) {
 		})
 	}
 }
+
+func TestGetOptionsOmitsDesktopRewardAttestationKeys(t *testing.T) {
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = map[string]string{
+		setting.DesktopRewardsSettingKeyPrefix + "enabled": "true",
+		setting.DesktopRewardsAttestationKeysOptionKey:     `[{"id":1,"secret":"0123456789abcdef0123456789abcdef"}]`,
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	response := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(response)
+	context.Request = httptest.NewRequest(http.MethodGet, "/api/option/", nil)
+
+	GetOptions(context)
+
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.NotContains(t, response.Body.String(), "0123456789abcdef0123456789abcdef", "attestation secret must never leak via GetOptions")
+	assert.NotContains(t, response.Body.String(), setting.DesktopRewardsAttestationKeysOptionKey)
+	assert.Contains(t, response.Body.String(), setting.DesktopRewardsSettingKeyPrefix+"enabled")
+}
