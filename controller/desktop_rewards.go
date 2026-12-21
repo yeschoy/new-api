@@ -56,7 +56,7 @@ func ClaimDesktopReward(c *gin.Context) {
 			return
 		}
 	}
-	view, err := service.ClaimDesktopRewardForStage(stage, identity, time.Now())
+	view, err := service.ClaimDesktopRewardForStage(stage, identity, c.ClientIP(), time.Now())
 	if err != nil {
 		writeDesktopRewardError(c, err)
 		return

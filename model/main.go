@@ -384,6 +384,7 @@ func migrateDB() error {
 		&DesktopIssuedKey{},
 		&DesktopRewardClaim{},
 		&DesktopRewardIdentityUse{},
+		&DesktopRewardBudget{},
 		&SubscriptionOrder{},
 		&UserSubscription{},
 		&SubscriptionPreConsumeRecord{},

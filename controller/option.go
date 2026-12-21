@@ -95,7 +95,8 @@ func GetOptions(c *gin.Context) {
 			strings.HasSuffix(k, "Key") ||
 			strings.HasSuffix(k, "secret") ||
 			strings.HasSuffix(k, "api_key") ||
-			strings.HasSuffix(k, "private_key")
+			strings.HasSuffix(k, "private_key") ||
+			k == setting.DesktopRewardsAttestationKeysOptionKey
 		if isSensitiveKey {
 			continue
 		}

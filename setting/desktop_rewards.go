@@ -22,7 +22,10 @@ const (
 
 // DesktopRewardsSettingKeyPrefix 是本配置组写入 Option 表的键前缀，完整的
 // Option 键形如 desktop_rewards_setting.enabled。
-const DesktopRewardsSettingKeyPrefix = "desktop_rewards_setting."
+const (
+	DesktopRewardsSettingKeyPrefix         = "desktop_rewards_setting."
+	DesktopRewardsAttestationKeysOptionKey = DesktopRewardsSettingKeyPrefix + "attestation_keys"
+)
 
 // DesktopRewardIdentityProviders 列出可参与「同一身份只领一次」去重的身份
 // 类型。email 只能经绑定验证流程写入（UpdateSelf 不开放该字段），其余第三
@@ -49,6 +52,10 @@ type DesktopRewardsSetting struct {
 	Enabled               bool                          `json:"enabled"`
 	FirstConnectAmountCny float64                       `json:"first_connect_amount_cny"`
 	FirstCallAmountCny    float64                       `json:"first_call_amount_cny"`
+	FirstCallMinCostCny   float64                       `json:"first_call_min_cost_cny"`
+	TotalBudgetCny        float64                       `json:"total_budget_cny"`
+	DailyBudgetCny        float64                       `json:"daily_budget_cny"`
+	MaxClaimsPerIPDaily   int                           `json:"max_claims_per_ip_daily"`
 	IdentityProviders     []string                      `json:"identity_providers"`
 	RequireAttestation    bool                          `json:"require_attestation"`
 	AttestationKeys       []DesktopRewardAttestationKey `json:"attestation_keys"`
@@ -61,6 +68,10 @@ var desktopRewardsSetting = DesktopRewardsSetting{
 	Enabled:               false,
 	FirstConnectAmountCny: 1,
 	FirstCallAmountCny:    2,
+	FirstCallMinCostCny:   0.2,
+	TotalBudgetCny:        500,
+	DailyBudgetCny:        100,
+	MaxClaimsPerIPDaily:   3,
 	IdentityProviders:     []string{"email", "wechat", "github", "linuxdo", "telegram", "oidc"},
 	RequireAttestation:    false,
 	AttestationKeys:       nil,
@@ -103,6 +114,15 @@ func SanitizedDesktopRewardsSetting() DesktopRewardsSetting {
 	snapshot := desktopRewardsSetting
 	snapshot.FirstConnectAmountCny = sanitizeDesktopRewardAmountCny(snapshot.FirstConnectAmountCny)
 	snapshot.FirstCallAmountCny = sanitizeDesktopRewardAmountCny(snapshot.FirstCallAmountCny)
+	snapshot.FirstCallMinCostCny = sanitizeDesktopRewardAmountCny(snapshot.FirstCallMinCostCny)
+	snapshot.TotalBudgetCny = sanitizeDesktopRewardBudgetCny(snapshot.TotalBudgetCny)
+	snapshot.DailyBudgetCny = sanitizeDesktopRewardBudgetCny(snapshot.DailyBudgetCny)
+	if snapshot.MaxClaimsPerIPDaily < 0 {
+		snapshot.MaxClaimsPerIPDaily = 0
+	}
+	if snapshot.MaxClaimsPerIPDaily > desktopRewardMaxClaimsPerIPDaily {
+		snapshot.MaxClaimsPerIPDaily = desktopRewardMaxClaimsPerIPDaily
+	}
 	if snapshot.CallThresholdTokens < 1 {
 		snapshot.CallThresholdTokens = 1
 	}
@@ -168,7 +188,19 @@ func parseDesktopRewardAttestationSecret(value string) (string, bool) {
 	return strings.ToLower(value), true
 }
 
-const desktopRewardMaxAmountCny = 100
+const (
+	desktopRewardMaxAmountCny        = 100
+	desktopRewardMaxBudgetCny        = 1_000_000
+	desktopRewardMaxClaimsPerIPDaily = 1000
+)
+
+func sanitizeDesktopRewardBudgetCny(amount float64) float64 {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 {
+		return 0
+	}
+	amount = math.Round(amount*100) / 100
+	return min(amount, desktopRewardMaxBudgetCny)
+}
 
 // ValidateDesktopRewardsOption 是保存入口（validateOptionValue）对
 // desktop_rewards_setting.* 每个键的校验。key 是完整 Option 键。
@@ -182,10 +214,20 @@ func ValidateDesktopRewardsOption(key string, value string) error {
 		if _, err := strconv.ParseBool(strings.TrimSpace(value)); err != nil {
 			return fmt.Errorf("%s 必须是布尔值", key)
 		}
-	case "first_connect_amount_cny", "first_call_amount_cny":
+	case "first_connect_amount_cny", "first_call_amount_cny", "first_call_min_cost_cny":
 		amount, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 		if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 || amount > desktopRewardMaxAmountCny {
 			return fmt.Errorf("%s 必须是 0 到 %d 之间的金额（人民币）", key, desktopRewardMaxAmountCny)
+		}
+	case "total_budget_cny", "daily_budget_cny":
+		budget, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || math.IsNaN(budget) || math.IsInf(budget, 0) || budget < 0 || budget > desktopRewardMaxBudgetCny {
+			return fmt.Errorf("%s 必须是 0 到 %d 之间的金额（人民币，0 表示不限）", key, desktopRewardMaxBudgetCny)
+		}
+	case "max_claims_per_ip_daily":
+		limit, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || limit < 0 || limit > desktopRewardMaxClaimsPerIPDaily {
+			return fmt.Errorf("%s 必须是 0 到 %d 之间的整数（0 表示不限）", key, desktopRewardMaxClaimsPerIPDaily)
 		}
 	case "identity_providers":
 		var providers []string
