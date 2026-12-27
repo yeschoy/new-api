@@ -137,7 +137,10 @@ if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('ZCARD', KEYS[3]) > 0 then
 end
 redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[2])
 if redis.call('EXISTS', KEYS[1]) == 1 then
-  redis.call('EXPIRE', KEYS[1], ARGV[3])
+  local current_ttl = redis.call('TTL', KEYS[1])
+  if current_ttl < 0 or current_ttl > tonumber(ARGV[3]) then
+    redis.call('EXPIRE', KEYS[1], ARGV[3])
+  end
 end
 return 1`
 
@@ -238,7 +241,10 @@ if requested < taken then
   taken = requested
 end
 redis.call('HINCRBY', KEYS[1], 'Quota', -taken)
-redis.call('EXPIRE', KEYS[1], ARGV[6])
+local current_ttl = redis.call('TTL', KEYS[1])
+if current_ttl < 0 or current_ttl > tonumber(ARGV[6]) then
+  redis.call('EXPIRE', KEYS[1], ARGV[6])
+end
 return taken`
 
 	result, err := common.RDB.Eval(
@@ -293,7 +299,10 @@ if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') == tonumber(ARGV[3])
   and tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') == tonumber(ARGV[4])
   and redis.call('HEXISTS', KEYS[1], 'Quota') == 1 then
   redis.call('HINCRBY', KEYS[1], 'Quota', ARGV[2])
-  redis.call('EXPIRE', KEYS[1], ARGV[5])
+  local current_ttl = redis.call('TTL', KEYS[1])
+  if current_ttl < 0 or current_ttl > tonumber(ARGV[5]) then
+    redis.call('EXPIRE', KEYS[1], ARGV[5])
+  end
 else
   redis.call('DEL', KEYS[1])
 end
