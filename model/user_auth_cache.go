@@ -67,7 +67,14 @@ func writeUserCache(user *UserBase, includeQuota bool) error {
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now)
-if redis.call('EXISTS', KEYS[4]) == 1 or redis.call('ZCARD', KEYS[5]) > 0 then
+if redis.call('EXISTS', KEYS[4]) == 1 then
+  return -1
+end
+local has_valid_quota = tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') == tonumber(ARGV[2])
+  and tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') == tonumber(ARGV[9])
+  and string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$') ~= nil
+local batch_pending = redis.call('ZCARD', KEYS[5]) > 0
+if batch_pending and not has_valid_quota then
   return -1
 end
 local incoming = tonumber(ARGV[1])
@@ -91,10 +98,20 @@ redis.call('HSET', KEYS[1],
   'Status', ARGV[5], 'Role', ARGV[6], 'Username', ARGV[7],
   'Setting', ARGV[8], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[9],
   'CacheExpiresAt', ARGV[13], 'CacheMAC', ARGV[14])
-if ARGV[10] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$') then
+if ARGV[10] == '1' and not has_valid_quota then
   redis.call('HSET', KEYS[1], 'Quota', ARGV[11])
 end
-redis.call('EXPIRE', KEYS[1], ARGV[12])
+if batch_pending then
+  -- Preserve the batch-shortened TTL when refreshing metadata/MAC on a warm
+  -- hash so a crashed writer's hash still expires before its pending lease.
+  local current_ttl = redis.call('TTL', KEYS[1])
+  local max_batch_ttl = tonumber(ARGV[15])
+  if current_ttl < 0 or current_ttl > max_batch_ttl then
+    redis.call('EXPIRE', KEYS[1], max_batch_ttl)
+  end
+else
+  redis.call('EXPIRE', KEYS[1], ARGV[12])
+end
 return 1`
 	result, err := common.RDB.Eval(context.Background(), script,
 		[]string{
@@ -106,7 +123,7 @@ return 1`
 		},
 		user.AuthVersion, user.Id, user.Group, user.Email, user.Status, user.Role,
 		user.Username, user.Setting, user.CacheSchema, includeQuotaArg, user.Quota, ttl,
-		user.CacheExpiresAt, mac,
+		user.CacheExpiresAt, mac, userQuotaMutationHashTTLSeconds(),
 	).Int()
 	if err != nil {
 		return err

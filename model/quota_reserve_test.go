@@ -615,3 +615,84 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
 }
+
+func TestUserCacheResignsWarmQuotaHashDuringBatchPending(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	server := useUserCacheMiniRedis(t)
+	common.BatchUpdateEnabled = true
+
+	user := createReserveTestUser(t, 100)
+	reserved, err := TryReserveUserQuota(user.Id, 30)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	require.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
+
+	// Reproduce the production state: batch reserve extended the Redis key TTL
+	// past CacheExpiresAt while quota:user:batch-pending remains active.
+	cached, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	require.Equal(t, 70, cached.Quota)
+
+	expired := time.Now().Add(-time.Second).UnixMilli()
+	cached.CacheExpiresAt = expired
+	expiredMAC, err := cached.cacheMAC()
+	require.NoError(t, err)
+	require.NoError(t, common.RDB.HSet(t.Context(), getUserCacheKey(user.Id),
+		"CacheExpiresAt", expired, "CacheMAC", expiredMAC).Err())
+
+	_, err = cacheGetUserBase(user.Id)
+	require.ErrorContains(t, err, "user cache integrity check failed")
+
+	// Advance time so we can also verify metadata refresh does not extend the
+	// hash TTL beyond a crashed writer's remaining batch-pending lease.
+	server.FastForward(100 * time.Second)
+	ttlBeforeRefresh := server.TTL(getUserCacheKey(user.Id))
+	require.Positive(t, ttlBeforeRefresh)
+
+	quota, err := GetUserQuota(user.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, 70, quota, "re-signing warm cache during batch-pending must preserve live Redis quota")
+
+	refreshed, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 70, refreshed.Quota)
+	assert.Greater(t, refreshed.CacheExpiresAt, time.Now().UnixMilli())
+	assert.LessOrEqual(t, server.TTL(getUserCacheKey(user.Id)), ttlBeforeRefresh,
+		"re-signing must not extend the warm hash past its existing batch-shortened TTL")
+	assert.Greater(t, server.TTL(getUserQuotaBatchPendingKey(user.Id)), server.TTL(getUserCacheKey(user.Id)))
+
+	// Tampered auth metadata must also be repaired in place without losing live quota.
+	require.NoError(t, common.RDB.HSet(t.Context(), getUserCacheKey(user.Id), "Role", common.RoleRootUser).Err())
+	quota, err = GetUserQuota(user.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, 70, quota)
+	repaired, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, common.RoleCommonUser, repaired.Role)
+	assert.Equal(t, 70, repaired.Quota)
+
+	// An exclusive mutation fence must still block writes even on a warm hash.
+	require.NoError(t, common.RDB.Set(t.Context(), getUserQuotaMutationFenceKey(user.Id), "owner", time.Minute).Err())
+	assert.ErrorIs(t, writeUserCache(user.ToBaseUser(), true), ErrUserQuotaMutationPending)
+	require.NoError(t, common.RDB.Del(t.Context(), getUserQuotaMutationFenceKey(user.Id)).Err())
+
+	// A corrupted Quota counter during batch-pending must fail closed rather than
+	// hydrating the stale database balance.
+	require.NoError(t, common.RDB.HSet(t.Context(), getUserCacheKey(user.Id), "Quota", "garbage").Err())
+	assert.ErrorIs(t, writeUserCache(user.ToBaseUser(), true), ErrUserQuotaMutationPending)
+
+	// After batch flush, exclusive fence acquisition must only cap TTL, never
+	// extend a user hash beyond its signed CacheExpiresAt lifetime.
+	batchUpdate()
+	require.NoError(t, common.RDB.Del(t.Context(), getUserCacheKey(user.Id)).Err())
+	require.NoError(t, DB.First(&user, user.Id).Error)
+	require.NoError(t, populateUserCache(user))
+	ttlBeforeFence := server.TTL(getUserCacheKey(user.Id))
+	require.Positive(t, ttlBeforeFence)
+	fences, err := acquireUserQuotaMutationFences(user.Id)
+	require.NoError(t, err)
+	defer fences.releaseUnused()
+	assert.LessOrEqual(t, server.TTL(getUserCacheKey(user.Id)), ttlBeforeFence,
+		"acquiring a quota fence must not extend hash TTL past its signed expiry")
+}
